@@ -1,10 +1,27 @@
-// 局域网 5v5 掩体射击游戏 —— 手机端
+// 5v5 掩体射击游戏 —— 手机端
 (() => {
   const $ = id => document.getElementById(id);
   const canvas = $('canvas');
   const ctx = canvas.getContext('2d');
 
-  let ws;
+  // LAN：Termux 热点版；否则是网络版（房主的手机当服务器）
+  const LAN = !!window.FIGHTING.lan;
+  document.querySelectorAll(LAN ? '[data-web]' : '[data-lan]').forEach(e => e.remove());
+  // 同一个网域还有别的 App，名字前面加上 fighting. 才不会互相盖掉
+  const store = {
+    get(k) { try { return localStorage.getItem('fighting.' + k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem('fighting.' + k, v); } catch {} },
+  };
+  // 这只手机的身分：断线或重开网页时，用它拿回原本的人物
+  let token = store.get('token');
+  if (!token) {
+    token = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+    store.set('token', token);
+  }
+
+  let net = null, mode = null;       // mode：lan | solo | host | guest
+  let room = null, roomOnline = false;
+  let lostText = null;               // 断线提示，会一直留到连上为止
   let myId = null;
   let myName = '';
   let lobby = null;
@@ -16,7 +33,7 @@
   // '2d' 俯视、'3d' 斜上方 3D、'fpp' 第一人称、'tpp' 第三人称
   const VIEWS = ['2d', '3d', 'fpp', 'tpp'];
   let view = '2d';
-  try { const v = localStorage.getItem('view'); if (VIEWS.includes(v)) view = v; } catch {}
+  if (VIEWS.includes(store.get('view'))) view = store.get('view');
   let use3d = view !== '2d';
   const isFP = () => view === 'fpp' || view === 'tpp';
   let r3 = null, r3Loading = null;
@@ -58,7 +75,10 @@
   // 结算画面上的按钮：房主可以“重新开始”，每个人都可以“回到大厅”
   function updateEndPanel() {
     // 游戏中房主才有的“回大厅”按钮
-    $('abortBtn').style.display = inGame && !endResult && lobby && lobby.hostId === myId ? 'block' : 'none';
+    // 网络版的朋友也有“离开”
+    const hosting = lobby && lobby.hostId === myId;
+    $('abortBtn').textContent = hosting ? '回大厅' : '离开';
+    $('abortBtn').style.display = inGame && !endResult && lobby && (hosting || mode === 'guest') ? 'block' : 'none';
     const show = inGame && !!endResult;
     $('endPanel').style.display = show ? 'flex' : 'none';
     if (!show) return;
@@ -75,28 +95,32 @@
     t.textContent = msg;
     t.style.display = 'block';
     clearTimeout(toast.timer);
-    toast.timer = setTimeout(() => (t.style.display = 'none'), 2500);
+    toast.timer = setTimeout(() => { if (lostText) t.textContent = lostText; else t.style.display = 'none'; }, 2500);
   }
 
-  // ===== 网络 =====
-  function connect() {
-    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
-    ws.onopen = () => { if (myName) sendMsg({ t: 'join', name: myName }); };
-    ws.onmessage = e => onMessage(JSON.parse(e.data));
-    ws.onclose = () => {
-      inGame = false;
-      toast('与服务器断开，正在重连…');
-      setTimeout(connect, 1500);
-    };
-  }
-  function sendMsg(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+  // ===== 网络：实际怎么传在 net.js =====
+  const callbacks = {
+    message: m => { if (net) onMessage(m); },
+    joined() {   // 第一次进来：从邀请二维码来的直接进那一队
+      if (invitedTeam) { sendMsg({ t: 'team', team: invitedTeam }); invitedTeam = null; }
+    },
+    status(text) {
+      const was = lostText;
+      lostText = text;
+      if (text) toast(text); else if (was) $('toast').style.display = 'none';
+    },
+    room(r, on) { room = r; roomOnline = on; renderRoom(); },
+    end(why) { backToStart(); toast(why); },
+  };
+  function sendMsg(m, fast) { if (net) net.send(m, fast); }
 
   function onMessage(m) {
     switch (m.t) {
-      case 'welcome': myId = m.id; break;
+      case 'welcome': myId = m.id; $('toast').style.display = 'none'; keepAwake(); break;
       case 'lobby':
         lobby = m;
-        if (!inGame && myName) { renderLobby(); showScreen('lobbyScreen'); }
+        if (inGame && m.phase === 'lobby') { inGame = false; endResult = null; releaseTouches(); }   // 重连后房间已经回到大厅
+        if (!inGame) { renderLobby(); showScreen('lobbyScreen'); }
         updateEndPanel();
         break;
       case 'start':
@@ -106,7 +130,10 @@
         fpYaw = null;   // 第一、三人称：开局时面向服务器给的方向
         releaseTouches();
         cfg = { playerR: m.playerR, bulletR: m.bulletR, maxHp: m.maxHp, matchTime: m.matchTime,
-          level: m.level, levelName: m.levelName, score: m.score, introUntil: performance.now() + 2500 };
+          level: m.level, levelName: m.levelName, score: m.score, introUntil: performance.now() + 2500,
+          speed: m.speed, bulletSpeed: m.bulletSpeed };
+        roster = new Map(m.roster.map(p => [p.id, p]));
+        resetSync();
         state = null;
         endResult = null;
         shown.clear();
@@ -118,6 +145,7 @@
         resize();
         break;
       case 'state': onState(m); break;
+      case 'ev': onEvents(m.ev); break;
       case 'lastman': {   // 一队只剩最后一人
         Sfx.lastman();
         showBanner(m.id === myId ? '你是最后一人！撑住！' : `${TEAM_NAME[m.team]}只剩最后一人！`, m.team === 'red' ? '#ff6b6f' : '#6aa8ff');
@@ -176,14 +204,92 @@
     }
   }
 
-  // 每次收到服务器画面：处理音效事件、开局倒数、最后 10 秒
-  function onState(m) {
-    state = m;
-    for (const e of m.ev || []) {
+  // ===== 网络延迟的补偿 =====
+  // 别人：把收到的位置依时间排好，晚一点点播放，中间补成平滑
+  // 自己：手指一动就先在手机上走，再依服务器回报的位置慢慢修正
+  let roster = new Map();
+  let lastTs = 0;
+  let snaps = [];                     // [{ ts, pos: Map(id -> {x, y}) }]
+  let clock = null, jitter = 0;       // 手机时间 - 服务器时间（取延迟最小的一次）、最近的延迟抖动
+  let pred = null, trail = [];        // 自己的预测位置、最近走过的位置
+  let inputSeq = 0, sentAt = new Map();
+  function resetSync() { lastTs = 0; snaps = []; clock = null; jitter = 0; pred = null; trail = []; }
+
+  function syncState(m) {
+    const now = performance.now(), off = now - m.ts;
+    clock = clock === null ? off : Math.min(clock + 0.05, off);
+    jitter = Math.max(jitter * 0.97, off - clock);
+    snaps.push({ ts: m.ts, pos: new Map(m.players.map(p => [p.id, p])) });
+    while (snaps.length > 2 && m.ts - snaps[0].ts > 1000) snaps.shift();
+
+    if (!m.me || !m.me.alive) { pred = null; return; }
+    if (!pred) { pred = { x: m.me.x, y: m.me.y }; trail = []; return; }
+    // 服务器的位置，对应我这边什么时候的位置？= 送出那个操作的时间 + 服务器用了它多久
+    const sent = sentAt.get(m.in);
+    if (sent === undefined || !trail.length) return;
+    const t = sent + m.ia;
+    let h = trail[0];
+    for (const q of trail) { if (q.t > t) break; h = q; }
+    let ex = m.me.x - h.x, ey = m.me.y - h.y;
+    if (Math.hypot(ex, ey) < 80) { ex *= 0.12; ey *= 0.12; }   // 差太多才直接跳过去
+    pred.x += ex; pred.y += ey;
+    for (const q of trail) { q.x += ex; q.y += ey; }
+  }
+
+  const hitsRect = (cx, cy, r, o) => {
+    const dx = cx - Math.max(o.x, Math.min(cx, o.x + o.w)), dy = cy - Math.max(o.y, Math.min(cy, o.y + o.h));
+    return dx * dx + dy * dy < r * r;
+  };
+  // 和 engine.js 的移动规则一样
+  function movePred(now, dt) {
+    if (state.cd === 0 && !endResult) {
+      let { mx, my } = readInput();
+      const l = Math.hypot(mx, my), R = cfg.playerR;
+      if (l > 1) { mx /= l; my /= l; }
+      const free = (x, y) => !map.obstacles.some(o => !o.dead && hitsRect(x, y, R, o));
+      const nx = Math.max(R, Math.min(map.w - R, pred.x + mx * cfg.speed * dt));
+      if (free(nx, pred.y)) pred.x = nx;
+      const ny = Math.max(R, Math.min(map.h - R, pred.y + my * cfg.speed * dt));
+      if (free(pred.x, ny)) pred.y = ny;
+    }
+    trail.push({ t: now, x: pred.x, y: pred.y });
+    while (trail.length && now - trail[0].t > 1500) trail.shift();
+  }
+
+  function smoothPos(p, now) {
+    const t = now - clock - Math.min(200, 40 + jitter);   // 晚多久播放：网络越不稳就越晚一点
+    let a = null, b = null;
+    for (const s of snaps) {
+      const q = s.pos.get(p.id);
+      if (!q) continue;
+      if (s.ts <= t) a = { ts: s.ts, x: q.x, y: q.y };
+      else { b = { ts: s.ts, x: q.x, y: q.y }; break; }
+    }
+    if (a && b && b.ts - a.ts < 300) {
+      const k = (t - a.ts) / (b.ts - a.ts);
+      return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+    }
+    return b || a || p;
+  }
+
+  // 每次收到服务器画面：开局倒数、最后 10 秒；音效事件另外送
+  function onEvents(list) {
+    if (!inGame) return;
+    for (const e of list) {
       if (e.k === 'sh') Sfx.shot(e.v, !!e.me);
       else if (e.k === 'hit') { Sfx.hit(); hitMark = { x: e.x, y: e.y, until: performance.now() + 250 }; }
       else if (e.k === 'hurt') { Sfx.hurt(); vibrate(80); hurtUntil = performance.now() + 400; shakeUntil = performance.now() + 220; }
     }
+  }
+
+  function onState(m) {
+    if (!map || !inGame || m.ts <= lastTs) return;   // 比较旧的画面晚到，不要用
+    lastTs = m.ts;
+    // 名字和队伍在开局时就送过了，这里补回去
+    m.players = m.players.filter(p => roster.has(p[0])).map(([id, x, y, a, hp, alive]) => ({ ...roster.get(id), x, y, a, hp, alive: !!alive }));
+    m.rawBullets = m.bullets;
+    state = m;
+    syncState(m);
     if (m.cd !== lastCd) {
       if (m.cd > 0) Sfx.beep();
       else if (lastCd > 0) { Sfx.go(); goUntil = performance.now() + 800; }
@@ -196,11 +302,12 @@
   // ===== 大厅 =====
   function renderLobby() {
     const ps = lobby.players;
+    renderRoom();
     for (const team of ['red', 'blue']) {
       const list = ps.filter(p => p.team === team);
       $(team + 'Count').textContent = `${list.length}/${lobby.teamSize}`;
       $(team + 'List').innerHTML = list.map(p =>
-        `<li class="${p.id === myId ? 'me' : ''}">${esc(p.name)}${p.id === lobby.hostId ? ' 👑' : ''}</li>`).join('');
+        `<li class="${p.id === myId ? 'me' : ''}">${esc(p.name)}${p.id === lobby.hostId ? ' 👑' : ''}${p.off ? '（离线）' : ''}</li>`).join('');
     }
     const waiting = ps.filter(p => !p.team);
     $('waitingList').textContent = waiting.length ? '未选队：' + waiting.map(p => p.name).join('、') : '';
@@ -208,7 +315,7 @@
     const isHost = lobby.hostId === myId;
     const playing = lobby.phase === 'playing';
     $('startBtn').style.display = isHost && !playing ? 'block' : 'none';
-    document.querySelectorAll('[data-invite]').forEach(b => (b.style.display = isHost ? 'block' : 'none'));
+    document.querySelectorAll('[data-invite]').forEach(b => (b.style.display = isHost && mode !== 'solo' ? 'block' : 'none'));
     $('lobbyHint').textContent = playing ? '游戏进行中，请等待下一局' : isHost ? '' : '等待房主开始…';
     document.querySelectorAll('.team button[data-team]').forEach(b => (b.disabled = playing));
     const mine = ps.find(p => p.id === myId);
@@ -227,30 +334,114 @@
   const TEAM_NAME = { red: '红队', blue: '蓝队' };
   let invitedTeam = new URLSearchParams(location.search).get('team');
   if (!TEAM_NAME[invitedTeam]) invitedTeam = null;
-  if (invitedTeam) {
+  let invitedRoom = LAN ? null : new URLSearchParams(location.search).get('room');
+  if (!/^\d{5}$/.test(invitedRoom || '')) invitedRoom = null;
+  if (invitedTeam || invitedRoom) {
     const b = $('inviteBanner');
-    b.textContent = `你被邀请加入${TEAM_NAME[invitedTeam]}`;
+    b.textContent = `你被邀请加入${invitedTeam ? TEAM_NAME[invitedTeam] : '房间'}${invitedRoom ? `（房号 ${invitedRoom}）` : ''}`;
     b.style.background = invitedTeam === 'red' ? '#e5484d' : '#3e8ef7';
     b.style.display = 'block';
-    $('joinBtn').textContent = `加入${TEAM_NAME[invitedTeam]}`;
+    if (LAN) $('joinBtn').textContent = `加入${TEAM_NAME[invitedTeam]}`;
+    history.replaceState(null, '', location.pathname);
   }
 
   // iPhone / iPad 的 Safari 不能自动全屏，提示加到主屏幕
   const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const standalone = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  const standalone = navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches);
   if (isIOS && !standalone) $('iosHint').style.display = 'block';
 
-  try { $('nameInput').value = localStorage.getItem('name') || ''; } catch {}
-  $('joinBtn').onclick = () => {
-    myName = $('nameInput').value.trim() || '玩家';
-    try { localStorage.setItem('name', myName); } catch {}
-    sendMsg({ t: 'join', name: myName });
-    if (invitedTeam) {
-      sendMsg({ t: 'team', team: invitedTeam });
-      invitedTeam = null;
-      history.replaceState(null, '', location.pathname);
-    }
+  // ===== 进场与离开 =====
+  const session = {   // 同一个分页重新整理时，直接回到刚才的房间
+    get() { try { return JSON.parse(sessionStorage.getItem('fighting.in')); } catch { return null; } },
+    set(v) { try { if (v) sessionStorage.setItem('fighting.in', JSON.stringify(v)); else sessionStorage.removeItem('fighting.in'); } catch {} },
   };
+  function takeName() {
+    myName = $('nameInput').value.trim() || '玩家';
+    store.set('name', myName);
+  }
+  function enter(how, arg) {
+    if (net) return;
+    mode = how;
+    const joinMsg = { t: 'join', name: myName, token };
+    if (how === 'lan') net = window.Net.lan(joinMsg, callbacks);
+    if (how === 'solo' || how === 'host') net = window.Net.host(joinMsg, callbacks, { online: how === 'host', saved: arg });
+    if (how === 'solo') sendMsg({ t: 'team', team: 'red' });
+    if (how === 'guest') {
+      room = arg;
+      store.set('room', arg);
+      toast(`正在连到房间 ${arg}…`);
+      net = window.Net.guest(joinMsg, callbacks, arg);
+    }
+    session.set({ mode: how, room: how === 'guest' ? arg : null });
+  }
+  function backToStart() {
+    const n = net;
+    net = mode = room = lobby = state = endResult = lostText = null;
+    if (n) n.leave();
+    inGame = false;
+    releaseTouches();
+    session.set(null);
+    if (wake) { wake.release().catch(() => {}); wake = null; }
+    for (const id of ['qrModal', 'helpModal']) $(id).classList.remove('show');
+    showScreen('joinScreen');
+    showStart();
+  }
+  // 玩的时候屏幕不要自动关掉（房主的屏幕关掉，游戏就会停）
+  let wake = null;
+  async function keepAwake() {
+    try { if (net && navigator.wakeLock && document.visibilityState === 'visible') wake = await navigator.wakeLock.request('screen'); } catch {}
+  }
+  document.addEventListener('visibilitychange', keepAwake);
+
+  function renderRoom() {
+    const e = $('roomLine');
+    if (!e) return;
+    e.hidden = !room;
+    if (room) e.innerHTML = `房号<b>${room}</b>${mode === 'host' && !roomOnline ? '正在连接，要能上网朋友才进得来' : ''}`;
+  }
+  function showStart() {
+    if (LAN) return;
+    const save = window.Net.savedRoom();
+    $('resumeBtn').hidden = !save || !!invitedRoom;
+    if (save) $('resumeBtn').textContent = `回到房间 ${save.room}`;
+    $('soloBtn').hidden = $('hostBtn').hidden = !!invitedRoom;
+    $('guestBtn').classList.toggle('main', !!invitedRoom);
+    if (!invitedRoom) $('inviteBanner').style.display = 'none';
+  }
+
+  $('nameInput').value = store.get('name') || '';
+  if (LAN) $('joinBtn').onclick = () => { takeName(); enter('lan'); };
+  else {
+    $('roomInput').value = invitedRoom || store.get('room') || '';
+    $('soloBtn').onclick = () => { takeName(); enter('solo'); };
+    $('hostBtn').onclick = () => { takeName(); enter('host'); };
+    $('guestBtn').onclick = () => {
+      const r = $('roomInput').value.trim();
+      if (!/^\d{5}$/.test(r)) { toast('请输入 5 位数房号'); return; }
+      takeName();
+      invitedRoom = null;
+      enter('guest', r);
+    };
+    $('resumeBtn').onclick = () => { takeName(); enter('host', window.Net.savedRoom()); };
+    $('leaveRoomBtn').onclick = () => {
+      if (mode === 'host' && !confirm('房间会关闭，所有人都会离开。确定吗？')) return;
+      backToStart();
+    };
+    // 结束游戏：网页不一定能关掉自己，关不掉就告诉使用者怎么关
+    $('quitBtn').onclick = async () => {
+      if (net) backToStart();
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      window.close();
+      setTimeout(() => { if (!window.closed && document.visibilityState === 'visible') toast('这里无法自动关闭，请按返回键或滑掉 App'); }, 500);
+    };
+    // 安装成 App
+    let prompt = null;
+    addEventListener('beforeinstallprompt', e => { e.preventDefault(); prompt = e; $('installBtn').hidden = false; });
+    addEventListener('appinstalled', () => { $('installBtn').hidden = true; });
+    $('installBtn').onclick = () => { $('installBtn').hidden = true; if (prompt) { prompt.prompt(); prompt = null; } };
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    showStart();
+  }
   document.querySelectorAll('.team button[data-team]').forEach(b => {
     b.onclick = () => sendMsg({ t: 'team', team: b.dataset.team });
   });
@@ -263,7 +454,7 @@
     b.onclick = () => {
       view = b.dataset.view;
       use3d = view !== '2d';
-      try { localStorage.setItem('view', view); } catch {}
+      store.set('view', view);
       if (use3d) ensure3d();   // 先在大厅里载入，开局时就不用等
       updateViewButtons();
     };
@@ -272,6 +463,10 @@
   if (use3d) ensure3d();
   $('restartBtn').onclick = () => sendMsg(endResult && !endResult.seriesOver ? { t: 'next' } : { t: 'start' });
   $('abortBtn').onclick = () => {
+    if (!lobby || lobby.hostId !== myId) {
+      if (confirm('离开后由电脑代打，用同一个房号可以再回来。确定离开吗？')) backToStart();
+      return;
+    }
     if (confirm('确定要结束这一局，让大家回到大厅吗？')) sendMsg({ t: 'abort' });
   };
   $('backLobbyBtn').onclick = () => {
@@ -300,9 +495,12 @@
     return '192.168.43.1:' + port;   // 安卓热点常见地址
   }
 
+  const inviteUrl = () => (LAN
+    ? `http://${$('qrAddr').value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '')}/?team=${qrTeam}`
+    : `${location.origin}${location.pathname}?room=${room}&team=${qrTeam}`);
+
   function drawQR() {
-    const addr = $('qrAddr').value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    const url = `http://${addr}/?team=${qrTeam}`;
+    const url = inviteUrl();
     const qr = qrcode(0, 'M');
     qr.addData(url);
     qr.make();
@@ -323,17 +521,27 @@
       qrTeam = b.dataset.invite;
       $('qrTitle').textContent = `扫码加入${TEAM_NAME[qrTeam]}`;
       $('qrTitle').style.color = qrTeam === 'red' ? '#e5484d' : '#3e8ef7';
-      if (!addrGuess) addrGuess = await guessAddr();
-      if (!$('qrAddr').value) $('qrAddr').value = addrGuess;
+      if (LAN) {
+        if (!addrGuess) addrGuess = await guessAddr();
+        if (!$('qrAddr').value) $('qrAddr').value = addrGuess;
+      } else $('qrRoom').textContent = room;
       drawQR();
       $('qrModal').classList.add('show');
     };
   });
-  $('qrAddr').oninput = drawQR;
+  if (LAN) $('qrAddr').oninput = drawQR;
+  else $('shareBtn').onclick = async () => {
+    const url = inviteUrl();
+    try {
+      if (navigator.share) await navigator.share({ title: 'Fighting', text: `来玩 Fighting，加入${TEAM_NAME[qrTeam]}，房号 ${room}`, url });
+      else { await navigator.clipboard.writeText(url); toast('已复制链接'); }
+    } catch { /* 使用者取消分享 */ }
+  };
   $('qrClose').onclick = () => $('qrModal').classList.remove('show');
 
   // 全屏 + 横屏（手机上体验更好）
-  document.addEventListener('click', () => {
+  document.addEventListener('click', e => {
+    if (standalone || e.target.id === 'quitBtn') return;   // 安装版本来就是全屏
     const el = document.documentElement;
     if (!document.fullscreenElement && el.requestFullscreen) {
       el.requestFullscreen().then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {})).catch(() => {});
@@ -429,14 +637,13 @@
   canvas.addEventListener('touchend', endTouch, { passive: false });
   canvas.addEventListener('touchcancel', endTouch, { passive: false });
 
-  setInterval(() => {
-    if (!inGame) return;
+  // 现在手指的操作（送给服务器和预测自己的移动都用它）
+  function readInput() {
     const mv = sticks.move.id !== null ? stickVec(sticks.move) : { x: 0, y: 0 };
     if (fpActive()) {
       // 摇杆往上 = 往自己面对的方向走，左右 = 横着走；枪口永远朝正前方
       const f = { x: Math.cos(fpYaw), y: Math.sin(fpYaw) }, r = { x: -f.y, y: f.x };
-      sendMsg({ t: 'input', mx: f.x * -mv.y + r.x * mv.x, my: f.y * -mv.y + r.y * mv.x, ax: f.x, ay: f.y, fire: fireTouch !== null });
-      return;
+      return { mx: f.x * -mv.y + r.x * mv.x, my: f.y * -mv.y + r.y * mv.x, ax: f.x, ay: f.y, fire: fireTouch !== null };
     }
     let fire = false;
     if (sticks.aim.id !== null) {
@@ -445,7 +652,14 @@
       if (l > 0.2) lastAim = { x: a.x / l, y: a.y / l };
       fire = l > 0.45;   // 右摇杆推远一点就自动开火
     }
-    sendMsg({ t: 'input', mx: mv.x, my: mv.y, ax: lastAim.x, ay: lastAim.y, fire });
+    return { mx: mv.x, my: mv.y, ax: lastAim.x, ay: lastAim.y, fire };
+  }
+
+  setInterval(() => {
+    if (!inGame || endResult) return;
+    sendMsg({ t: 'input', n: ++inputSeq, ...readInput() }, true);
+    sentAt.set(inputSeq, performance.now());
+    sentAt.delete(inputSeq - 90);
   }, 1000 / 30);
 
   // ===== 绘图 =====
@@ -778,14 +992,18 @@
     const visibleIds = new Set();
     for (const p of state.players) {
       visibleIds.add(p.id);
-      const s = shown.get(p.id);
-      if (!s) shown.set(p.id, { x: p.x, y: p.y });
-      else {
-        const k = Math.min(1, dt * 18);
-        s.x += (p.x - s.x) * k;
-        s.y += (p.y - s.y) * k;
+      if (me && p.id === me.id && pred) {
+        movePred(now, dt);
+        shown.set(p.id, { x: pred.x, y: pred.y });
+        if (!fpActive()) p.a = Math.atan2(lastAim.y, lastAim.x);
+      } else {
+        const q = smoothPos(p, now);
+        shown.set(p.id, { x: q.x, y: q.y });
       }
     }
+    // 子弹：两张画面之间照着方向继续飞
+    const fly = endResult ? 0 : Math.max(0, Math.min(0.12, (now - clock - state.ts) / 1000)) * cfg.bulletSpeed;
+    state.bullets = state.rawBullets.map(([x, y, t, a]) => [x + Math.cos(a) * fly, y + Math.sin(a) * fly, t]);
     for (const id of shown.keys()) if (!visibleIds.has(id)) shown.delete(id);
 
     if (in3d) {
@@ -1072,5 +1290,12 @@
   }
   requestAnimationFrame(frame);
 
-  connect();
+  // 同一个分页重新整理：直接回到刚才的房间
+  const was = session.get();
+  if (was && !invitedRoom && store.get('name') !== null) {
+    myName = store.get('name');
+    if (was.mode === 'guest') enter('guest', was.room);
+    else if (was.mode === 'host') enter('host', window.Net.savedRoom());
+    else enter(was.mode);
+  }
 })();

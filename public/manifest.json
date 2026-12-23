@@ -1,0 +1,10 @@
+{
+  "id": "./", "start_url": "./", "scope": "./",
+  "name": "Fighting", "short_name": "Fighting", "description": "红蓝两队掩体射击，可以和朋友连线，也可以和电脑对打", "lang": "zh-Hans",
+  "display": "fullscreen", "orientation": "landscape", "background_color": "#14161c", "theme_color": "#14161c",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

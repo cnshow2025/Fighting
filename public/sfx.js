@@ -1,7 +1,7 @@
 // 音效：全部用 Web Audio 在手机上即时合成，不用下载音效文件，离线也能用
 window.Sfx = (() => {
   let ctx = null, master = null, reverb = null, pistolBuf = null, muted = false;
-  try { muted = localStorage.getItem('muted') === '1'; } catch {}
+  try { muted = localStorage.getItem('fighting.muted') === '1'; } catch {}
   const VOLUME = 0.6;
 
   // 手机浏览器要等使用者点一下画面才允许出声
@@ -127,7 +127,7 @@ window.Sfx = (() => {
     get muted() { return muted; },
     setMuted(m) {
       muted = m;
-      try { localStorage.setItem('muted', m ? '1' : '0'); } catch {}
+      try { localStorage.setItem('fighting.muted', m ? '1' : '0'); } catch {}
       if (master) master.gain.value = m ? 0 : VOLUME;
     },
   };
