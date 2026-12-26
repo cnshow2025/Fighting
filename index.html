@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#14161c">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Fighting</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+  html, body { margin: 0; height: 100%; background: #14161c; color: #eee; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; overflow: hidden; touch-action: none; }
+  .screen { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: flex-start; padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); gap: 14px; overflow-y: auto; touch-action: pan-y; }
+  .screen.show { display: flex; }
+  .screen > :first-child { margin-top: auto; }
+  .screen > :last-child { margin-bottom: auto; }
+  h1 { margin: 0; font-size: 28px; letter-spacing: 2px; }
+  input { font-size: 18px; padding: 12px; border-radius: 10px; border: 1px solid #555; background: #222; color: #fff; width: min(280px, 90vw); text-align: center; user-select: text; -webkit-user-select: text; }
+  button { font-size: 18px; padding: 12px 22px; border-radius: 10px; border: none; background: #3a7bd5; color: #fff; font-weight: bold; }
+  button:active { transform: scale(0.97); }
+  button:disabled { background: #555; color: #999; }
+  .teams { display: flex; gap: 12px; width: min(560px, 95vw); }
+  #lobbyScreen { gap: 10px; }
+  #lobbyScreen h1 { font-size: 22px; }
+  .team { flex: 1; min-width: 0; border-radius: 12px; padding: 8px 10px; }
+  /* 横屏等矮屏幕：再紧凑一点，让整个大厅放得进一页 */
+  @media (max-height: 420px) {
+    #lobbyScreen { gap: 6px; padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+    #lobbyScreen h1 { font-size: 18px; }
+    .team li { padding: 0; }
+    .team button { padding: 6px; }
+    .team button.invite { margin-top: 4px; padding: 4px; }
+    .actions { gap: 8px; }
+    .actions button { padding: 7px 10px !important; font-size: 14px !important; }
+    .viewbox button { padding: 6px 8px !important; font-size: 13px !important; }
+    .botbox { font-size: 14px; gap: 5px; }
+  }
+  .team.red { background: #4a1f24; border: 2px solid #e5484d; }
+  .team.blue { background: #1c2c4a; border: 2px solid #3e8ef7; }
+  .team h2 { margin: 0 0 4px; font-size: 16px; display: flex; justify-content: space-between; }
+  /* 队员名字两栏排列，人多也不会把框撑得很高 */
+  .team ul { list-style: none; padding: 0; margin: 0 0 6px; min-height: 22px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+  .team li { padding: 2px 0; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .team li.me { font-weight: bold; text-decoration: underline; }
+  .team button { width: 100%; font-size: 15px; padding: 8px; }
+  .team.red button { background: #e5484d; }
+  .team.blue button { background: #3e8ef7; }
+  .hint { color: #aaa; font-size: 14px; text-align: center; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px; }
+  .botbox { display: none; font-size: 17px; align-items: center; gap: 8px; }
+  .botbox input[type=checkbox] { width: 22px; height: 22px; }
+  #helpBtn { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); font-size: 15px; padding: 8px 14px; background: #333; }
+  #helpModal { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 20; padding: 12px; overflow-y: auto; touch-action: pan-y; }
+  #helpModal.show { display: flex; }
+  .helpbox { background: #1f232c; border-radius: 16px; padding: 18px 20px; max-width: min(520px, 95vw); margin: auto; font-size: 15px; line-height: 1.6; }
+  .helpbox h2 { margin: 0 0 6px; font-size: 20px; }
+  .helpbox h3 { margin: 12px 0 2px; font-size: 16px; color: #ffd166; }
+  .helpbox ul { margin: 0; padding-left: 20px; }
+  .helpbox button { display: block; margin: 14px auto 0; }
+  #canvas, #canvas3d { position: fixed; inset: 0; width: 100vw; height: 100vh; display: none; touch-action: none; }
+  .viewbox { display: flex; border-radius: 10px; overflow: hidden; border: 2px solid #555; }
+  .viewbox button { border-radius: 0; background: #2a2d35; color: #aaa; font-size: 15px; padding: 8px 14px; }
+  .viewbox button.on { background: #f0a020; color: #111; }
+  #inviteBanner { display: none; font-size: 20px; font-weight: bold; padding: 8px 18px; border-radius: 10px; }
+  .team button.invite { display: none; margin-top: 6px; background: transparent; font-size: 14px; padding: 6px; }
+  .team.red button.invite { border: 2px solid #e5484d; color: #ffb3b5; }
+  .team.blue button.invite { border: 2px solid #3e8ef7; color: #b8d6ff; }
+  #qrModal { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 20; padding: 12px; overflow-y: auto; touch-action: pan-y; }
+  #qrModal.show { display: flex; }
+  .qrbox { background: #fff; color: #111; border-radius: 16px; padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 95vw; margin: auto; }
+  .qrbox h2 { margin: 0; font-size: 22px; }
+  #qrCanvas { width: min(240px, 60vh); height: min(240px, 60vh); image-rendering: pixelated; }
+  .qrbox input { background: #f2f2f2; color: #111; border-color: #bbb; font-size: 16px; padding: 8px; width: min(260px, 80vw); }
+  .qrbox .small { font-size: 13px; color: #555; text-align: center; max-width: 300px; }
+  #iosHint { display: none; background: #2a3a55; color: #dde6ff; border-radius: 10px; padding: 10px 14px; font-size: 14px; text-align: center; max-width: min(320px, 90vw); line-height: 1.5; }
+  [hidden] { display: none !important; }
+  /* 网络版首页：单人练习、开房间、加入 */
+  .joinGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; width: min(320px, 90vw); }
+  .joinGrid button, .joinGrid input { width: 100%; min-width: 0; height: 48px; padding: 0 6px; font-size: 17px; }
+  .joinGrid .main { background: #22a55b; }
+  .joinGrid .plain { background: #444; }
+  .joinGrid #quitBtn { grid-column: 1 / -1; }
+  #joinScreen { justify-content: safe center; }
+  #joinScreen > :first-child { margin-top: 0; }
+  #roomLine { font-size: 16px; }
+  #roomLine b { font-size: 24px; letter-spacing: 3px; color: #ffd166; margin: 0 6px; }
+  #qrRoom { font-size: 30px; font-weight: bold; letter-spacing: 4px; line-height: 1.1; }
+  @media (max-height: 420px) {
+    #joinScreen { gap: 8px; }
+    .joinGrid { gap: 8px; }
+    .joinGrid button, .joinGrid input { height: 42px; }
+    .qrbox { display: grid; grid-template-columns: auto minmax(0, 270px); gap: 6px 18px; justify-items: center; }
+    #qrCanvas { grid-column: 1; grid-row: 1 / 8; }
+    .qrbox > :not(canvas) { grid-column: 2; }
+  }
+  #safeArea { position: fixed; visibility: hidden; pointer-events: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #endPanel { position: fixed; left: 0; right: 0; top: calc(50% + 64px); display: none; flex-direction: column; align-items: center; gap: 10px; z-index: 5; }
+  #endPanel .row { display: flex; gap: 12px; }
+  #restartBtn { background: #22a55b; font-size: 20px; padding: 12px 26px; }
+  #backLobbyBtn { background: #555; }
+  #abortBtn { position: fixed; top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); display: none; z-index: 5; font-size: 14px; padding: 6px 12px; background: rgba(60,60,60,0.85); }
+  #muteBtn { position: fixed; top: max(56px, calc(env(safe-area-inset-top) + 46px)); right: max(12px, env(safe-area-inset-right)); z-index: 6; font-size: 18px; padding: 4px 10px; background: rgba(60,60,60,0.85); }
+  #endPanel { top: calc(50% + 86px) !important; }
+  #toast { position: fixed; top: max(20px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); background: #c33; padding: 8px 16px; border-radius: 8px; display: none; z-index: 10; }
+</style>
+</head>
+<body>
+
+<div id="joinScreen" class="screen show">
+  <h1>Fighting</h1>
+  <div id="inviteBanner"></div>
+  <input id="nameInput" maxlength="12" placeholder="输入你的名字">
+  <button id="joinBtn" data-lan>进入大厅</button>
+  <div class="hint" data-lan>所有人连同一个热点，打开同一个网址即可</div>
+  <div class="joinGrid" data-web>
+    <button id="soloBtn">单人练习</button>
+    <button id="hostBtn" class="main">开房间</button>
+    <input id="roomInput" inputmode="numeric" maxlength="1" placeholder="房号（1～9）">
+    <button id="guestBtn">加入</button>
+    <button id="resumeBtn" class="plain" hidden></button>
+    <button id="installBtn" class="plain" hidden>安装成 App</button>
+    <button id="quitBtn" class="plain">结束游戏</button>
+  </div>
+  <div class="hint" data-web>和朋友一起玩：大家连同一个 Wi-Fi 或热点</div>
+  <div id="iosHint">iPhone 提示：点 <b>分享</b> → <b>添加到主屏幕</b>，以后从主屏幕图标打开就是全屏。<br>（请用不带队伍的原始网址添加）</div>
+</div>
+
+<div id="lobbyScreen" class="screen">
+  <h1>Fighting</h1>
+  <button id="helpBtn">❓ 说明</button>
+  <div class="teams">
+    <div class="team red">
+      <h2><span>红队</span><span id="redCount">0/5</span></h2>
+      <ul id="redList"></ul>
+      <button data-team="red">加入红队</button>
+      <button class="invite" data-invite="red">邀请朋友</button>
+    </div>
+    <div class="team blue">
+      <h2><span>蓝队</span><span id="blueCount">0/5</span></h2>
+      <ul id="blueList"></ul>
+      <button data-team="blue">加入蓝队</button>
+      <button class="invite" data-invite="blue">邀请朋友</button>
+    </div>
+  </div>
+  <div id="roomLine" data-web hidden></div>
+  <div class="hint" id="waitingList"></div>
+  <div class="actions">
+    <div class="viewbox"><button data-view="2d">2D</button><button data-view="3d">3D</button><button data-view="fpp">第一人称</button><button data-view="tpp">第三人称</button></div>
+    <button id="leaveTeamBtn" style="display:none; background:#555; font-size:16px; padding:10px 16px">退出队伍</button>
+    <label class="botbox" id="botBox"><input type="checkbox" id="botFill">电脑补位</label>
+    <button id="startBtn" style="display:none">开始游戏</button>
+    <button id="leaveRoomBtn" data-web style="background:#555; font-size:16px; padding:10px 16px">离开</button>
+  </div>
+  <div class="hint" id="lobbyHint"></div>
+</div>
+
+<div id="helpModal">
+  <div class="helpbox">
+    <h2>游戏说明</h2>
+    <h3>操作</h3>
+    <ul>
+      <li>左半屏拖动 = 移动；右半屏拖动 = 瞄准，推远一点自动开火。</li>
+      <li>子弹无限，用手枪每 0.35 秒一发。每人 3 点血，圆圈每中 1 枪黑一块，中 3 枪倒下。</li>
+      <li>躲在遮蔽物后面，敌人就看不到你。</li>
+      <li>每关开局有 3、2、1 倒数，倒数完才能动。连续击倒会有“双杀”“三杀”播报，结算时显示 MVP。右上角 🔊 可以静音。</li>
+      <li>大厅里可以选 2D、3D、第一人称、第三人称，每个人自己选，规则一样。手机跑不顺就用 2D。</li>
+      <li>第一、三人称：左下角圆圈移动；右下角大圆圈中间是开火键、外圈拖动转身，按住开火往左右拖可以边打边转；左上角有小地图。</li>
+    </ul>
+    <h3>三关三战两胜</h3>
+    <ul>
+      <li>第 1 关仓库 → 第 2 关废墟 → 第 3 关荒野，掩体一关比一关少，先赢 2 关的队获胜。</li>
+      <li>每关 1 分钟：先全灭对方，或时间到时存活人数多，就赢这一关；平局重打。</li>
+      <li>木箱、沙包会被打坏；断墙、石头打不坏。</li>
+      <li>第 2、3 关地图上有 3 个救护包（白底红十字）。受伤时走过去就补满血，被吃掉 15 秒后会在别处再出现。</li>
+    </ul>
+    <h3>电脑补位（房主设定）</h3>
+    <ul>
+      <li>打开时每队至少 3 人，人多的一队超过 3 人时另一队补到一样多。</li>
+      <li>电脑难度：第 1 关简单、第 2 关普通、第 3 关困难。</li>
+    </ul>
+    <h3>邀请朋友</h3>
+    <ul>
+      <li>房主按红队或蓝队框里的“邀请朋友”，<span data-lan>朋友连上热点后扫二维码就会进入那一队。</span><span data-web>朋友和你连同一个 Wi-Fi 或热点，扫二维码或输入房号就能进来。</span></li>
+      <li>游戏进行中想邀请新朋友，房主可以按右上角的“回大厅”，所有人回到大厅后再邀请。</li>
+      <li>断线时由电脑代打，重新连上就拿回自己的人物。</li>
+      <li data-web>游戏在房主的手机里进行，房主要一直开着 App。</li>
+    </ul>
+    <button id="helpClose">关闭</button>
+  </div>
+</div>
+
+<div id="qrModal">
+  <div class="qrbox">
+    <h2 id="qrTitle">扫码加入红队</h2>
+    <canvas id="qrCanvas"></canvas>
+    <div class="small" data-lan>朋友先连上热点，再用手机相机扫这个二维码</div>
+    <div class="small" data-web>朋友连同一个 Wi-Fi 或热点，扫码或输入房号</div>
+    <div id="qrRoom" data-web></div>
+    <button id="shareBtn" data-web>传链接给朋友</button>
+    <input id="qrAddr" data-lan placeholder="192.168.43.1:3000">
+    <div class="small" id="qrAddrHint" data-lan>如果扫码后打不开，请把上面的地址改成热点手机的 IP（设置 &gt; 热点 里可以看到）</div>
+    <button id="qrClose">关闭</button>
+  </div>
+</div>
+
+<canvas id="canvas3d"></canvas>
+<canvas id="canvas"></canvas>
+<button id="abortBtn">回大厅</button>
+<div id="endPanel">
+  <div class="row">
+    <button id="restartBtn">重新开始</button>
+    <button id="backLobbyBtn">回到大厅</button>
+  </div>
+  <div class="hint" id="endWait">等待房主重新开始…</div>
+</div>
+<button id="muteBtn">🔊</button>
+<div id="toast"></div>
+<div id="safeArea"></div>
+
+<script src="config.js"></script>
+<script src="engine.js"></script>
+<script src="peerjs.min.js"></script>
+<script src="net.js"></script>
+<script src="qrcode.js"></script>
+<script src="sfx.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
