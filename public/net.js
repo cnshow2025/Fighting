@@ -2,7 +2,7 @@
 //   lan   Termux 热点版，用 WebSocket 连服务器
 //   host  房主：游戏核心就在这只手机里跑；有房号时，朋友用 WebRTC（PeerJS）连进来
 //   guest 朋友：用房号连到房主的手机
-// cb：{ message(消息), status(文字 或 null), room(房号, 是否连上配对服务), end(原因) }
+// cb：{ message(消息), status(文字 或 null), room(房号或 null, 是否连上配对服务, 是否 1~9 都有人用), end(原因) }
 window.Net = (() => {
   const PREFIX = 'cnshow-fighting-';
   const BEAT = 2000, LOST = 7000;    // 每 2 秒互相报到，7 秒没消息就当作断线
@@ -10,7 +10,10 @@ window.Net = (() => {
   const SAVE_KEY = 'fighting.save', SAVE_TTL = 3 * 3600e3;
   // 只用 STUN 帮忙找到彼此的地址，不用中继服务器：以同一个 Wi-Fi 或热点为准
   const peerOptions = () => ({ debug: 0, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }, ...(window.FIGHTING.peer || {}) });
-  const newRoom = () => String(10000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 90000));
+  // 房号只有一位数，好记好讲：从 1 开始找，有人在用就换下一个，到 9 再绕回 1
+  const ROOM = /^[1-9]$/;
+  const nextRoom = r => String((Number(r) % 9) + 1);
+  const GHOST = 75000;   // App 被关掉后，配对服务最久要一分钟左右才会放开旧的房号
 
   function lan(joinMsg, cb) {
     let ws, closed = false;
@@ -45,22 +48,27 @@ window.Net = (() => {
   function savedRoom() {
     try {
       const d = JSON.parse(localStorage.getItem(SAVE_KEY));
-      return d && d.room && Date.now() - d.at < SAVE_TTL ? d : null;
+      return d && ROOM.test(d.room) && Date.now() - d.at < SAVE_TTL ? d : null;
     } catch { return null; }
   }
 
   // online：要不要让朋友连进来（单人练习不用）；saved：用上次的房号
   function host(joinMsg, cb, { online, saved }) {
-    let room = online ? (saved && saved.room) || newRoom() : null;
-    let stopped = false, peer = null, everOpen = false;
+    const back = online && saved ? saved.room : null;   // 回到上次的房间
+    let room = online ? back || '1' : null;
+    let stopped = false, peer = null, everOpen = false, taken = 0;
+    const began = Date.now();
+    // 还没拿到之前房号可能会换，先不要给别人看
+    const known = () => (everOpen || back ? room : null);
     const guests = new Set();
+    function store() {
+      if (stopped || !known()) return;
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify({ at: Date.now(), room, teams: game.teams() })); } catch {}
+    }
     const game = window.Engine.createGame({
       config: window.FIGHTING.config,
       teams: saved && saved.teams,
-      onChange() {
-        if (stopped || !online) return;
-        try { localStorage.setItem(SAVE_KEY, JSON.stringify({ at: Date.now(), room, teams: game.teams() })); } catch {}
-      },
+      onChange: store,
     });
 
     // 房主自己：不经过网络，但一样只拿到自己看得到的资料
@@ -104,18 +112,20 @@ window.Net = (() => {
     function openPeer() {
       if (stopped) return;
       const p = peer = new window.Peer(PREFIX + room, peerOptions());
-      p.on('open', () => { everOpen = true; cb.room(room, true); });
+      p.on('open', () => { everOpen = true; taken = 0; store(); cb.room(room, true); });
       p.on('connection', accept);
       p.on('error', e => {
-        // 房号刚好有人用：换一个。回到上次的房间时房号不变，等旧的连接被清掉再试
-        if (e.type === 'unavailable-id' && !everOpen && !saved) room = newRoom();
+        // 房号有人用：换下一个。回到上次的房间时先等旧的连接被清掉，朋友才能用原房号回来
+        if (e.type !== 'unavailable-id' || everOpen || (back && Date.now() - began < GHOST)) return;
+        room = nextRoom(room);
+        taken++;
       });
       // 和配对服务断线不影响已经连上的朋友，只是新的人暂时进不来
       p.on('disconnected', () => {
-        cb.room(room, false);
+        cb.room(known(), false);
         setTimeout(() => { if (!stopped && !p.destroyed && p.disconnected) p.reconnect(); }, 3000);
       });
-      p.on('close', () => { if (p === peer) { cb.room(room, false); setTimeout(openPeer, 3000); } });
+      p.on('close', () => { if (p === peer) { cb.room(known(), false, taken >= 9); setTimeout(openPeer, taken % 9 ? 150 : 3000); } });
     }
 
     let lastBeat = Date.now();
@@ -125,7 +135,7 @@ window.Net = (() => {
       for (const g of [...guests]) { if (slept) g.last = now; else if (now - g.last > LOST) drop(g); }
     }, BEAT);
 
-    cb.room(room, false);
+    cb.room(known(), false);
     me.message(joinMsg);
     if (online) openPeer();
     return {
@@ -207,5 +217,5 @@ window.Net = (() => {
     };
   }
 
-  return { lan, host, guest, savedRoom };
+  return { lan, host, guest, savedRoom, ROOM };
 })();

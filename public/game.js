@@ -20,7 +20,7 @@
   }
 
   let net = null, mode = null;       // mode：lan | solo | host | guest
-  let room = null, roomOnline = false;
+  let room = null, roomOnline = false, roomFull = false;
   let lostText = null;               // 断线提示，会一直留到连上为止
   let myId = null;
   let myName = '';
@@ -109,7 +109,7 @@
       lostText = text;
       if (text) toast(text); else if (was) $('toast').style.display = 'none';
     },
-    room(r, on) { room = r; roomOnline = on; renderRoom(); },
+    room(r, on, full) { room = r; roomOnline = on; roomFull = !!full; renderRoom(); },
     end(why) { backToStart(); toast(why); },
   };
   function sendMsg(m, fast) { if (net) net.send(m, fast); }
@@ -335,7 +335,7 @@
   let invitedTeam = new URLSearchParams(location.search).get('team');
   if (!TEAM_NAME[invitedTeam]) invitedTeam = null;
   let invitedRoom = LAN ? null : new URLSearchParams(location.search).get('room');
-  if (!/^\d{5}$/.test(invitedRoom || '')) invitedRoom = null;
+  if (LAN || !window.Net.ROOM.test(invitedRoom || '')) invitedRoom = null;
   if (invitedTeam || invitedRoom) {
     const b = $('inviteBanner');
     b.textContent = `你被邀请加入${invitedTeam ? TEAM_NAME[invitedTeam] : '房间'}${invitedRoom ? `（房号 ${invitedRoom}）` : ''}`;
@@ -396,8 +396,10 @@
   function renderRoom() {
     const e = $('roomLine');
     if (!e) return;
-    e.hidden = !room;
+    e.hidden = !room && mode !== 'host';
+    document.querySelectorAll('[data-invite]').forEach(b => { b.disabled = !room; });
     if (room) e.innerHTML = `房号<b>${room}</b>${mode === 'host' && !roomOnline ? '正在连接，要能上网朋友才进得来' : ''}`;
+    else e.textContent = roomFull ? '1 到 9 号房都有人用，等有空的…' : '正在取得房号，要能上网…';
   }
   function showStart() {
     if (LAN) return;
@@ -412,12 +414,12 @@
   $('nameInput').value = store.get('name') || '';
   if (LAN) $('joinBtn').onclick = () => { takeName(); enter('lan'); };
   else {
-    $('roomInput').value = invitedRoom || store.get('room') || '';
+    $('roomInput').value = invitedRoom || (window.Net.ROOM.test(store.get('room')) ? store.get('room') : '');
     $('soloBtn').onclick = () => { takeName(); enter('solo'); };
     $('hostBtn').onclick = () => { takeName(); enter('host'); };
     $('guestBtn').onclick = () => {
       const r = $('roomInput').value.trim();
-      if (!/^\d{5}$/.test(r)) { toast('请输入 5 位数房号'); return; }
+      if (!window.Net.ROOM.test(r)) { toast('房号是 1 到 9 的一个数字'); return; }
       takeName();
       invitedRoom = null;
       enter('guest', r);
@@ -1294,7 +1296,7 @@
   const was = session.get();
   if (was && !invitedRoom && store.get('name') !== null) {
     myName = store.get('name');
-    if (was.mode === 'guest') enter('guest', was.room);
+    if (was.mode === 'guest') { if (window.Net.ROOM.test(was.room)) enter('guest', was.room); }
     else if (was.mode === 'host') enter('host', window.Net.savedRoom());
     else enter(was.mode);
   }
